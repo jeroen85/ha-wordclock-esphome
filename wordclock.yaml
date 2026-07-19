@@ -1,80 +1,335 @@
-esphome:
-  name: ${devicename}
-  platform: ESP8266
-  board: nodemcuv2
-  includes:
-    - wordclock.h
-  on_boot:
-    priority: 800
-    then:
-      - light.turn_on: 
-          id: neopixelbuslight
-          
 substitutions:
-  devicename: wordclock
-  friendly_name: "Wordclock"
+  device_name: wordclock-esp32
+  friendly_name: Wordclock
+  led_pin: GPIO27
+  ldr_pin: GPIO35
+  timezone: Europe/Amsterdam
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  min_version: 2026.6.2
+  includes:
+    - includes/wordclock_layout.h
+  on_boot:
+    priority: -100
+    then:
+      - if:
+          condition:
+            switch.is_on: useldr
+          then:
+            - light.turn_on:
+                id: wordclock_light
+                brightness: 1%
+                effect: Wordclock
+            - script.execute: apply_initial_ldr_brightness
+          else:
+            - light.turn_on:
+                id: wordclock_light
+                brightness: !lambda |-
+                  const float saved = id(manual_brightness);
+                  return std::isfinite(saved) ? clamp(saved, 0.01f, 1.0f) : 0.01f;
+                effect: Wordclock
+
+esp32:
+  board: wemos_d1_mini32
+  framework:
+    type: esp-idf
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   fast_connect: true
-  reboot_timeout: 0min
-  # Enable fallback hotspot (captive portal) in case wifi connection fails
-  ap:
-    ssid: "${devicename}"
-    password: !secret wifi_password
+  reboot_timeout: 0s
   manual_ip:
-    static_ip: 192.168.1.126
-    gateway: 192.168.1.1
-    subnet: 255.255.255.0
+    static_ip: !secret wordclock_static_ip
+    gateway: !secret wifi_gateway
+    subnet: !secret wifi_subnet
+    dns1: !secret wifi_gateway
+    dns2: 1.1.1.1
+  ap:
+    ssid: "${friendly_name} Fallback"
+    password: !secret fallback_password
 
-api:
-  password: !secret api_secret
-  reboot_timeout: 30min
-
-ota:
-  password: !secret ota_secret
+captive_portal:
 
 logger:
-  esp8266_store_log_strings_in_flash: false
+  baud_rate: 0
+  level: WARN
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+bluetooth_proxy:
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+    interval: 211ms
+    window: 120ms
+
+globals:
+  - id: manual_brightness
+    type: float
+    restore_value: true
+    initial_value: "0.5"
+  - id: wordclock_startup_complete
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+script:
+  - id: apply_initial_ldr_brightness
+    mode: restart
+    then:
+      - wait_until:
+          condition:
+            lambda: |-
+              return id(wordclock_startup_complete) && id(ldr).has_state() &&
+                     std::isfinite(id(ldr).state);
+      - if:
+          condition:
+            switch.is_on: useldr
+          then:
+            - light.turn_on:
+                id: wordclock_light
+                brightness: !lambda return clamp(id(ldr).state, 1.0f, 100.0f) / 100.0f;
+                transition_length: 1s
 
 light:
-  - platform: neopixelbus
-    id: neopixelbuslight
-    type: GRBW
-    variant: SK6812
-    pin: D5
-    restore_mode: RESTORE_DEFAULT_ON
+  - platform: esp32_rmt_led_strip
+    id: wordclock_light
+    name: ${friendly_name}
+    pin: ${led_pin}
     num_leds: 114
-    name: ${friendly_name}    
+    chipset: SK6812
+    rgb_order: GRB
+    is_rgbw: true
+    use_psram: false
+    restore_mode: RESTORE_AND_OFF
+    default_transition_length: 0s
+    gamma_correct: 1.0
+    effects:
+      - addressable_lambda:
+          name: Wordclock
+          update_interval: 10ms
+          lambda: |-
+            using namespace wordclock_layout;
+
+            static int previous_hour = -1;
+            static int previous_minute = -1;
+            static int previous_second = -1;
+            static int previous_mode = -1;
+            static Color previous_color;
+            static uint8_t hue = 0;
+            static uint32_t last_hue_change = 0;
+            static bool previous_date_visible = false;
+            static uint32_t startup_started = 0;
+
+            // Non-blocking version of the original RGBW startup test.
+            if (!id(wordclock_startup_complete)) {
+              if (startup_started == 0) startup_started = millis();
+
+              constexpr uint32_t LED_STEP_MS = 10;
+              constexpr uint32_t PHASE_DURATION_MS = PIXEL_COUNT * LED_STEP_MS;
+              constexpr uint32_t STARTUP_DURATION_MS = 4 * PHASE_DURATION_MS;
+              const uint32_t elapsed = millis() - startup_started;
+
+              if (elapsed < STARTUP_DURATION_MS) {
+                const uint8_t phase = elapsed / PHASE_DURATION_MS;
+                const int pixels = std::min<int>(
+                    elapsed % PHASE_DURATION_MS / LED_STEP_MS + 1, PIXEL_COUNT);
+
+                Color previous = Color::BLACK;
+                Color current = Color(124, 0, 0);
+                if (phase == 1) {
+                  previous = Color(124, 0, 0);
+                  current = Color(0, 124, 0);
+                } else if (phase == 2) {
+                  previous = Color(0, 124, 0);
+                  current = Color(0, 0, 124);
+                } else if (phase == 3) {
+                  previous = Color(0, 0, 124);
+                  current = Color(0, 0, 0, 124);
+                }
+
+                it.all() = previous;
+                for (int i = 0; i < pixels; i++) it[i] = current;
+                return;
+              }
+
+              id(wordclock_startup_complete) = true;
+              it.all() = Color::BLACK;
+              return;
+            }
+
+            const auto now = id(current_time).now();
+            if (!now.is_valid()) {
+              it.all() = Color::BLACK;
+              const uint8_t phase = (millis() / 250) % 4;
+              if (phase == 0) it[0] = Color(255, 0, 0);
+              if (phase == 1) it[0] = Color(0, 255, 0);
+              if (phase == 2) it[0] = Color(0, 0, 255);
+              return;
+            }
+
+            // In automatic mode, wait for the first LDR reading.
+            if (id(useldr).state &&
+                (!id(ldr).has_state() || !std::isfinite(id(ldr).state))) {
+              it.all() = Color::BLACK;
+              return;
+            }
+
+            Color color = current_color;
+            bool changed = initial_run;
+
+            if (id(colorcycle).state) {
+              const int speed = clamp(static_cast<int>(id(ccspeed).state), 0, 100);
+              if (speed > 0) {
+                const uint32_t interval = 20 + (100 - speed) * 20;
+                const uint32_t elapsed = millis() - last_hue_change;
+                if (elapsed >= interval) {
+                  const uint32_t steps = elapsed / interval;
+                  last_hue_change += steps * interval;
+                  hue += steps;
+                  changed = true;
+                }
+              } else {
+                last_hue_change = millis();
+              }
+              color = ESPHSVColor(hue, 255, 255).to_rgb();
+            } else {
+              last_hue_change = millis();
+              if (color != previous_color) changed = true;
+            }
+
+            const int mode = id(timemodus).current_option() == "Minutes-plus" ? 1 : 0;
+            const bool date_visible = id(showdate).state && now.second >= 50 && now.second <= 53;
+            if (date_visible != previous_date_visible) changed = true;
+
+            const bool redraw = changed || now.hour != previous_hour ||
+                                now.minute != previous_minute || mode != previous_mode ||
+                                (date_visible && now.second != previous_second);
+            if (!redraw) return;
+
+            previous_hour = now.hour;
+            previous_minute = now.minute;
+            previous_second = now.second;
+            previous_mode = mode;
+            previous_color = color;
+            previous_date_visible = date_visible;
+
+            it.all() = Color::BLACK;
+
+            if (date_visible) {
+              const int value = now.second <= 51 ? now.day_of_month : now.month;
+              for (int i = 0; i < 17; i++) {
+                const int left = DIGIT_LEFT[value / 10][i];
+                const int right = DIGIT_RIGHT[value % 10][i];
+                if (left > 0) it[left - 1] = color;
+                if (right > 0) it[right - 1] = color;
+              }
+              return;
+            }
+
+            const int minute_remainder = now.minute % 5;
+            int display_hour;
+            int minute_row;
+
+            if ((mode == 0 && now.minute <= 15) || (mode == 1 && now.minute <= 19)) {
+              display_hour = now.hour % 12;
+            } else {
+              display_hour = (now.hour + 1) % 12;
+            }
+
+            if (mode == 1) {
+              minute_row = (now.minute - minute_remainder) / 5;
+              for (int i = 0; i < minute_remainder; i++) {
+                it[LEDS_MINUTES[i] - 1] = color;
+              }
+            } else {
+              minute_row = (now.minute + 4 - ((now.minute + 4) % 5)) / 5;
+              if (minute_remainder > 0) {
+                for (int i = minute_remainder - 1; i < 4; i++) {
+                  it[LEDS_MINUTES[i] - 1] = color;
+                }
+              }
+            }
+
+            for (const int led : LEDS_TIME_IT_IS) it[led - 1] = color;
+            for (const int led : LEDS_TIME_MINUTES[minute_row]) {
+              if (led > 0) it[led - 1] = color;
+            }
+            for (const int led : LEDS_TIME_HOURS[display_hour]) {
+              if (led > 0) it[led - 1] = color;
+            }
+    on_state:
+      - if:
+          condition:
+            lambda: |-
+              return id(wordclock_light).remote_values.is_on() &&
+                     id(wordclock_light).get_effect_name() != "Wordclock";
+          then:
+            - light.turn_on:
+                id: wordclock_light
+                effect: Wordclock
+      - if:
+          condition:
+            lambda: |-
+              return !id(useldr).state && id(wordclock_light).remote_values.is_on();
+          then:
+            - lambda: id(manual_brightness) = id(wordclock_light).remote_values.get_brightness();
 
 sensor:
   - platform: adc
-    pin: A0
+    pin: ${ldr_pin}
     id: ldr_raw
     name: ${friendly_name} LDR (raw)
-    unit_of_measurement: "V"
-    icon: mdi:sine-wave 
-    update_interval: 0.1s
+    unit_of_measurement: V
+    state_class: measurement
+    icon: mdi:sine-wave
+    attenuation: 12dB
+    update_interval: 1s
     filters:
-    #  - multiply: 3.3  
       - exponential_moving_average:
-          send_every: 50
-    
-  - platform: template    
+          send_every: 5
+
+  - platform: template
     name: ${friendly_name} LDR
     id: ldr
-    icon: "mdi:brightness-percent"
+    icon: mdi:brightness-percent
     unit_of_measurement: "%"
+    state_class: measurement
     update_interval: 5s
-    lambda: |-
-      return id(ldr_raw).state;      
+    lambda: return id(ldr_raw).state;
     filters:
       - calibrate_linear:
-          # Map 0.0-1.0 (from sensor) to 0.0-100.0 (true value)
-          - 0.0 -> 3.0
-          - 0.8 -> 100.0
-      - lambda: if (x > 100.0) return 100.0; else return (x);  
+          - 0.07 -> 1
+          - 1.0 -> 100
+      - clamp:
+          min_value: 0
+          max_value: 100
+    on_value:
+      - if:
+          condition:
+            lambda: |-
+              const float target = clamp(x, 1.0f, 100.0f) / 100.0f;
+              return std::isfinite(x) &&
+                     id(wordclock_startup_complete) &&
+                     id(useldr).state &&
+                     id(wordclock_light).remote_values.is_on() &&
+                     fabsf(id(wordclock_light).remote_values.get_brightness() - target) >= 0.01f;
+          then:
+            - light.turn_on:
+                id: wordclock_light
+                brightness: !lambda return clamp(x, 1.0f, 100.0f) / 100.0f;
+                transition_length: 1s
 
 switch:
   - platform: template
@@ -82,35 +337,62 @@ switch:
     icon: mdi:brightness-auto
     optimistic: true
     id: useldr
-    restore_state: on
+    restore_mode: RESTORE_DEFAULT_ON
+    turn_on_action:
+      - if:
+          condition:
+            light.is_on: wordclock_light
+          then:
+            - lambda: id(manual_brightness) = id(wordclock_light).remote_values.get_brightness();
+            - light.turn_on:
+                id: wordclock_light
+                brightness: !lambda |-
+                  if (!id(wordclock_startup_complete) || !id(ldr).has_state() ||
+                      !std::isfinite(id(ldr).state)) return 0.01f;
+                  return clamp(id(ldr).state, 1.0f, 100.0f) / 100.0f;
+                transition_length: 1s
+            - script.execute: apply_initial_ldr_brightness
+    turn_off_action:
+      - if:
+          condition:
+            light.is_on: wordclock_light
+          then:
+            - light.turn_on:
+                id: wordclock_light
+                brightness: !lambda |-
+                  const float saved = id(manual_brightness);
+                  return std::isfinite(saved) ? clamp(saved, 0.01f, 1.0f) : 0.01f;
+                transition_length: 1s
+
   - platform: template
     name: ${friendly_name} show date
     icon: mdi:calendar-month
     optimistic: true
     id: showdate
-    restore_state: on
+    restore_mode: RESTORE_DEFAULT_ON
+
   - platform: template
     name: ${friendly_name} color cycle
     icon: mdi:palette
     optimistic: true
-    id: colorcycle  
-    restore_state: on
+    id: colorcycle
+    restore_mode: RESTORE_DEFAULT_OFF
 
 select:
   - platform: template
-    name: ${friendly_name} time modus
+    name: ${friendly_name} time mode
     optimistic: true
     options:
       - Minutes-plus
       - Minutes-min
     initial_option: Minutes-min
     id: timemodus
-    
+
 number:
   - platform: template
     name: ${friendly_name} color cycle speed
     optimistic: true
-    restore_value: on
+    restore_value: true
     min_value: 0
     max_value: 100
     step: 1
@@ -119,8 +401,12 @@ number:
 time:
   - platform: homeassistant
     id: current_time
+    timezone: ${timezone}
 
-custom_component:
-- lambda: |-
-    auto wordclock = new Wordclock();
-    return {wordclock};
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone}
+    servers:
+      - 0.pool.ntp.org
+      - 1.pool.ntp.org
+      - 2.pool.ntp.org
