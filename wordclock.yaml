@@ -22,7 +22,7 @@ esphome:
       - delay: 30ms
       - light.turn_on:
           id: wordclock_light
-          brightness: 100%
+          brightness: 10%
       - lambda: id(startup_test_armed) = true;
       - script.execute: finish_startup
 
@@ -94,13 +94,15 @@ script:
       - wait_until:
           condition:
             lambda: return id(startup_test_complete);
+          timeout: 6s
+      - lambda: id(startup_test_complete) = true;
       - if:
           condition:
             switch.is_on: useldr
           then:
             - light.turn_on:
                 id: wordclock_light
-                brightness: 1%
+                brightness: 50%
           else:
             - light.turn_on:
                 id: wordclock_light
@@ -162,7 +164,7 @@ light:
               return;
             }
 
-            // Non-blocking version of the original RGBW startup test at 100%.
+            // Non-blocking version of the original RGBW startup test at 10%.
             if (!id(startup_test_complete)) {
               if (startup_started == 0) startup_started = millis();
 

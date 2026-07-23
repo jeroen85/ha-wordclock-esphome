@@ -17,7 +17,7 @@ The supplied configuration targets:
 - 114 SK6812 RGBW LEDs on GPIO27
 - LDR voltage divider on GPIO35
 
-Do not power 114 LEDs from the ESP32 board. Use a suitable fused 5 V supply, connect the grounds, and preferably use a 3.3 V-to-5 V logic level shifter on the LED data line. Keep GPIO35 below 3.3 V. The startup test deliberately drives every LED at 100% for one color channel at a time, so size the supply and wiring for that load.
+Do not power 114 LEDs from the ESP32 board. Use a suitable fused 5 V supply, connect the grounds, and preferably use a 3.3 V-to-5 V logic level shifter on the LED data line. Keep GPIO35 below 3.3 V. The startup test drives one color channel at a time with the strip limited to 10% master brightness. This startup limit does not cap normal manual or LDR-controlled output, which can still reach 100%.
 
 The former ESP8266 firmware cannot be updated to this ESP32 build over OTA; the ESP32 must be flashed over USB for the first installation.
 
@@ -43,7 +43,7 @@ If a static IP is not wanted, remove the complete `manual_ip` block. With the su
 
 ## Startup behavior
 
-At boot, the LED buffer is first cleared at 1%. The original red, green, blue and white LED test then runs as a non-blocking animation at 100% brightness. After the test, automatic mode immediately returns to 1%. LED 0 blinks at that safe level while time is invalid; the measured brightness is applied only after both time and the first valid LDR reading are available.
+At boot, the LED buffer is first cleared at 1%. The original red, green, blue and white LED test then runs as a non-blocking animation at 10% master brightness. A six-second fail-safe prevents the startup sequence from waiting indefinitely. After the test, automatic mode starts at 50%; the measured brightness takes over once both time and the first valid LDR reading are available. LED 0 blinks while time is invalid.
 
 Home Assistant is the primary time source. SNTP remains available if Home Assistant is offline. Wi-Fi and API connection loss do not force periodic reboots, so the clock keeps running from SNTP or its already synchronized system clock. Bluetooth proxy support is enabled; remove `bluetooth_proxy` and `esp32_ble_tracker` if it is not needed.
 
