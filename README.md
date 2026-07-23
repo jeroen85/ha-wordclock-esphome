@@ -17,7 +17,7 @@ The supplied configuration targets:
 - 114 SK6812 RGBW LEDs on GPIO27
 - LDR voltage divider on GPIO35
 
-Do not power 114 LEDs from the ESP32 board. Use a suitable fused 5 V supply, connect the grounds, and preferably use a 3.3 V-to-5 V logic level shifter on the LED data line. Keep GPIO35 below 3.3 V.
+Do not power 114 LEDs from the ESP32 board. Use a suitable fused 5 V supply, connect the grounds, and preferably use a 3.3 V-to-5 V logic level shifter on the LED data line. Keep GPIO35 below 3.3 V. The startup test deliberately drives every LED at 100% for one color channel at a time, so size the supply and wiring for that load.
 
 The former ESP8266 firmware cannot be updated to this ESP32 build over OTA; the ESP32 must be flashed over USB for the first installation.
 
@@ -43,7 +43,7 @@ If a static IP is not wanted, remove the complete `manual_ip` block. With the su
 
 ## Startup behavior
 
-At boot, automatic brightness is limited to 1%. The original red, green, blue and white LED test then runs as a non-blocking animation. LED 0 blinks while no valid time is available. The clock face is shown only after time synchronization and, in automatic mode, the first valid LDR reading.
+At boot, the LED buffer is first cleared at 1%. The original red, green, blue and white LED test then runs as a non-blocking animation at 100% brightness. After the test, automatic mode immediately returns to 1%. LED 0 blinks at that safe level while time is invalid; the measured brightness is applied only after both time and the first valid LDR reading are available.
 
 Home Assistant is the primary time source. SNTP remains available if Home Assistant is offline. Wi-Fi and API connection loss do not force periodic reboots, so the clock keeps running from SNTP or its already synchronized system clock. Bluetooth proxy support is enabled; remove `bluetooth_proxy` and `esp32_ble_tracker` if it is not needed.
 

@@ -14,22 +14,17 @@ esphome:
   on_boot:
     priority: -100
     then:
-      - if:
-          condition:
-            switch.is_on: useldr
-          then:
-            - light.turn_on:
-                id: wordclock_light
-                brightness: 1%
-                effect: Wordclock
-            - script.execute: apply_initial_ldr_brightness
-          else:
-            - light.turn_on:
-                id: wordclock_light
-                brightness: !lambda |-
-                  const float saved = id(manual_brightness);
-                  return std::isfinite(saved) ? clamp(saved, 0.01f, 1.0f) : 0.01f;
-                effect: Wordclock
+      # Clear the restored LED buffer at a safe level before arming the test.
+      - light.turn_on:
+          id: wordclock_light
+          brightness: 1%
+          effect: Wordclock
+      - delay: 30ms
+      - light.turn_on:
+          id: wordclock_light
+          brightness: 100%
+      - lambda: id(startup_test_armed) = true;
+      - script.execute: finish_startup
 
 esp32:
   board: wemos_d1_mini32
@@ -83,8 +78,38 @@ globals:
     type: bool
     restore_value: false
     initial_value: "false"
+  - id: startup_test_armed
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: startup_test_complete
+    type: bool
+    restore_value: false
+    initial_value: "false"
 
 script:
+  - id: finish_startup
+    mode: restart
+    then:
+      - wait_until:
+          condition:
+            lambda: return id(startup_test_complete);
+      - if:
+          condition:
+            switch.is_on: useldr
+          then:
+            - light.turn_on:
+                id: wordclock_light
+                brightness: 1%
+          else:
+            - light.turn_on:
+                id: wordclock_light
+                brightness: !lambda |-
+                  const float saved = id(manual_brightness);
+                  return std::isfinite(saved) ? clamp(saved, 0.01f, 1.0f) : 0.01f;
+      - lambda: id(wordclock_startup_complete) = true;
+      - script.execute: apply_initial_ldr_brightness
+
   - id: apply_initial_ldr_brightness
     mode: restart
     then:
@@ -92,7 +117,7 @@ script:
           condition:
             lambda: |-
               return id(wordclock_startup_complete) && id(ldr).has_state() &&
-                     std::isfinite(id(ldr).state);
+                     std::isfinite(id(ldr).state) && id(current_time).now().is_valid();
       - if:
           condition:
             switch.is_on: useldr
@@ -132,8 +157,13 @@ light:
             static bool previous_date_visible = false;
             static uint32_t startup_started = 0;
 
-            // Non-blocking version of the original RGBW startup test.
-            if (!id(wordclock_startup_complete)) {
+            if (!id(startup_test_armed)) {
+              it.all() = Color::BLACK;
+              return;
+            }
+
+            // Non-blocking version of the original RGBW startup test at 100%.
+            if (!id(startup_test_complete)) {
               if (startup_started == 0) startup_started = millis();
 
               constexpr uint32_t LED_STEP_MS = 10;
@@ -147,16 +177,16 @@ light:
                     elapsed % PHASE_DURATION_MS / LED_STEP_MS + 1, PIXEL_COUNT);
 
                 Color previous = Color::BLACK;
-                Color current = Color(124, 0, 0);
+                Color current = Color(255, 0, 0);
                 if (phase == 1) {
-                  previous = Color(124, 0, 0);
-                  current = Color(0, 124, 0);
+                  previous = Color(255, 0, 0);
+                  current = Color(0, 255, 0);
                 } else if (phase == 2) {
-                  previous = Color(0, 124, 0);
-                  current = Color(0, 0, 124);
+                  previous = Color(0, 255, 0);
+                  current = Color(0, 0, 255);
                 } else if (phase == 3) {
-                  previous = Color(0, 0, 124);
-                  current = Color(0, 0, 0, 124);
+                  previous = Color(0, 0, 255);
+                  current = Color(0, 0, 0, 255);
                 }
 
                 it.all() = previous;
@@ -164,7 +194,13 @@ light:
                 return;
               }
 
-              id(wordclock_startup_complete) = true;
+              id(startup_test_complete) = true;
+              it.all() = Color::BLACK;
+              return;
+            }
+
+            // Keep the strip dark until finish_startup has restored a safe level.
+            if (!id(wordclock_startup_complete)) {
               it.all() = Color::BLACK;
               return;
             }
@@ -282,7 +318,9 @@ light:
       - if:
           condition:
             lambda: |-
-              return !id(useldr).state && id(wordclock_light).remote_values.is_on();
+              return id(wordclock_startup_complete) &&
+                     !id(useldr).state &&
+                     id(wordclock_light).remote_values.is_on();
           then:
             - lambda: id(manual_brightness) = id(wordclock_light).remote_values.get_brightness();
 
@@ -322,6 +360,7 @@ sensor:
               const float target = clamp(x, 1.0f, 100.0f) / 100.0f;
               return std::isfinite(x) &&
                      id(wordclock_startup_complete) &&
+                     id(current_time).now().is_valid() &&
                      id(useldr).state &&
                      id(wordclock_light).remote_values.is_on() &&
                      fabsf(id(wordclock_light).remote_values.get_brightness() - target) >= 0.01f;
@@ -341,13 +380,16 @@ switch:
     turn_on_action:
       - if:
           condition:
-            light.is_on: wordclock_light
+            and:
+              - light.is_on: wordclock_light
+              - lambda: return id(wordclock_startup_complete);
           then:
             - lambda: id(manual_brightness) = id(wordclock_light).remote_values.get_brightness();
             - light.turn_on:
                 id: wordclock_light
                 brightness: !lambda |-
-                  if (!id(wordclock_startup_complete) || !id(ldr).has_state() ||
+                  if (!id(wordclock_startup_complete) ||
+                      !id(current_time).now().is_valid() || !id(ldr).has_state() ||
                       !std::isfinite(id(ldr).state)) return 0.01f;
                   return clamp(id(ldr).state, 1.0f, 100.0f) / 100.0f;
                 transition_length: 1s
@@ -355,7 +397,9 @@ switch:
     turn_off_action:
       - if:
           condition:
-            light.is_on: wordclock_light
+            and:
+              - light.is_on: wordclock_light
+              - lambda: return id(wordclock_startup_complete);
           then:
             - light.turn_on:
                 id: wordclock_light
